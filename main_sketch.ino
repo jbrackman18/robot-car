@@ -1,6 +1,6 @@
-#include <Stepper.h>
 #include <Servo.h>
 //#include <IRremote.hpp>
+#include <Stepper.h>
 
 Servo robot_servo;
 
@@ -11,141 +11,143 @@ Stepper rightWheel (stepsPerRev, A0, A2, A1, A3);
 
 const int ULT_TRIGGER = A4, ULT_ECHO = A5;
 const int SERVO_PIN = 9, IR_RECEIVER_PIN = 3;
-int servo_value, currentPos = 0, direction = 1;
 
-float duration = 0, distance = 0;
+const float available_path = 40.0;
 
-unsigned long lastTriggerTime = 0, currentTime;
-unsigned long secondTriggerTime = 0, currentTime_2;
+float distance = 0;
 
-enum State {forward, stop, left, right};
-// global state variable
-State state = forward;
+unsigned long lastTriggerTime = 0, currentTime, duration = 0;
+unsigned long servoMoveTime = 0, turnStartTime = 0;
 
-// variable for scanning
-bool scan = false;
+float leftDistance = 0;
+float rightDistance = 0;
 
-bool checkLeft() {
-  // insert function to turn sensor left
-  while (currentPos > 30) {
-    servoSweep();
-  }
+enum State {MOVE_FORWARD,SCAN_LEFT,WAIT_LEFT,SCAN_RIGHT,WAIT_RIGHT,
+            TURN_LEFT,TURN_RIGHT,START_TURN_LEFT,
+            START_TURN_RIGHT, START_UTURN, UTURN};
 
-  // check for a wall, if there is no wall nearby, return true
-  // else return false
-  triggerSensor();
-  if (distance > 28) {
-    return true;
-  }
-  else {
-    return false;
-  }
-}
+State robot_state = MOVE_FORWARD;
 
-bool checkRight() {
-  // insert function to turn sensor right
-  while (currentPos < 130) {
-    servoSweep();
-  }
-
-  // check for a wall, if there is no wall nearby, return true
-  // else return false
-  triggerSensor();
-  if (distance > 28) {
-    return true;
-  }
-  else {
-    return false;
-  }
-}
 
 void setup() {
   delay(2000);
-  leftWheel.setSpeed(rpm);
-  rightWheel.setSpeed(rpm);
-
+  robot_servo.attach(SERVO_PIN);
+  robot_servo.write(80);
   pinMode(ULT_TRIGGER, OUTPUT);
   pinMode(ULT_ECHO, INPUT);
-
-  robot_servo.attach(SERVO_PIN);
   //IrReceiver.begin(IR_RECEIVER_PIN, ENABLE_LED_FEEDBACK);
-
+  leftWheel.setSpeed(rpm);
+  rightWheel.setSpeed(rpm);
   Serial.begin(9600);
 }
 
 void loop() {
   currentTime = millis();
-  currentTime_2 = millis();
-
-  if (currentTime - lastTriggerTime >=  60){
-    lastTriggerTime = currentTime;
-    triggerSensor();
-  }
-
-  if (currentTime_2 - secondTriggerTime >= 15){
-    secondTriggerTime = currentTime_2;
-    servoSweep();
-  }
-
-// if car senses a wall is too close, stop, look left & right
-  if (distance < 20 && scan == false) { // is 20 a good # to check for an approaching wall?
-    state = stop;
-  }
-  else if (scan == true) {
-    if (checkLeft()) {
-      state = left;
-    }
-    else if (checkRight()) {
-      state = right;
-    }
-
-    scan = false;
-  }
-  else {
-    state = forward;
-  }
   
+  switch(robot_state) {
+      case MOVE_FORWARD:
+        if(currentTime - lastTriggerTime >= 60) {
+          lastTriggerTime = currentTime;
+          triggerSensor();
+        }
 
-  switch (state) {
-    case forward:
-    moveForward();
-    break;
-    case stop:
-    scan = true;
-    break;
-    case left:
-    turnLeft();
-    break;
-    case right:
-    turnRight();
+        if(distance > 0 && distance < 30) {
+            robot_state = SCAN_LEFT;
+        } else {
+          moveForward();
+        }
 
+        break;
+
+      case SCAN_LEFT:
+        robot_servo.write(30);
+        servoMoveTime = currentTime;
+        robot_state = WAIT_LEFT;
+        break;
+
+      case WAIT_LEFT:
+        if(currentTime - lastTriggerTime >= 60) {
+          lastTriggerTime = currentTime;
+          triggerSensor();
+        }
+        if(currentTime - servoMoveTime >= 1000) {
+            leftDistance = distance;
+            robot_state = SCAN_RIGHT;
+        }
+        break;
+
+      case SCAN_RIGHT:
+          robot_servo.write(130);
+          servoMoveTime = currentTime;
+          robot_state = WAIT_RIGHT;
+          break;
+
+      case WAIT_RIGHT:
+        if(currentTime - lastTriggerTime >= 60) {
+          lastTriggerTime = currentTime;
+          triggerSensor();
+        }
+        if(currentTime - servoMoveTime >= 1000) {
+            rightDistance = distance;
+            if (rightDistance > leftDistance && rightDistance > available_path) {
+              robot_state = START_TURN_LEFT;
+            }
+            else if(rightDistance < leftDistance && leftDistance > available_path) {
+              robot_state = START_TURN_RIGHT;
+            }
+            else{
+              robot_state = START_UTURN;
+            }
+        }
+        break;
+      case START_TURN_LEFT:
+        turnStartTime = currentTime;
+        
+        robot_state = TURN_LEFT;
+
+        break;
+      case TURN_LEFT:
+        turnLeft();
+        if (currentTime - turnStartTime >= 1650){
+          robot_servo.write(80); // center sensor
+          robot_state = MOVE_FORWARD;
+        }
+        break;
+
+      case START_TURN_RIGHT:
+        turnStartTime = currentTime;
+        
+        robot_state = TURN_RIGHT;
+
+        break;
+      case TURN_RIGHT:
+        turnRight();
+        if (currentTime - turnStartTime >= 1650){
+          robot_servo.write(80); // center sensor
+          robot_state = MOVE_FORWARD;
+        }
+        break;
+      case START_UTURN:
+        turnStartTime = currentTime;
+
+        robot_state = UTURN;
+
+        break;
+      case UTURN:
+
+        turnRight();
+
+        if(currentTime - turnStartTime >= 3500){
+
+            robot_servo.write(80);
+
+            robot_state = MOVE_FORWARD;
+        }
+
+        break;
   }
- 
 }
 
-// move the car forward
-void moveForward() {
-  leftWheel.step(1);
-  rightWheel.step(-1);
-}
-
-// turn car left
-void turnLeft() {
-  while (currentTime - millis() < 20) { // *test to see how long is a 90 degree turn
-    leftWheel.step(-1);
-  rightWheel.step(-1);
-  }
-}
-
-// turn car right
-void turnRight() {
-  while (currentTime - millis() < 20) {
-    leftWheel.step(1);
-  rightWheel.step(1);
-  }
-}
-
-// trigger the sensor to check for a wall
 void triggerSensor(){
   digitalWrite(ULT_TRIGGER, LOW);
   delayMicroseconds(2);
@@ -153,41 +155,31 @@ void triggerSensor(){
   delayMicroseconds(10);
   digitalWrite(ULT_TRIGGER, LOW);
 
-  duration = pulseIn(ULT_ECHO, HIGH);
+  duration = pulseIn(ULT_ECHO, HIGH,25000);
   distance = (duration * .0343) / 2;
   Serial.print("Distance: ");
   Serial.println(distance);
 }
 
-/*
-servoSweep()
+// void irReceiverDecode(){
+//   if (IrReceiver.decode()) {
+//     Serial.print("IR Command: ");
+//     Serial.println(IrReceiver.decodedIRData.command, HEX);
+//     IrReceiver.resume();
+//   }
+// }
 
-Written By Jefferson Brackman
-
-This function takes our servo and writes its current position called currentPos.
-From there it takes the direction variable direction = 1 and adds the position to the currentPos variable
-currentPos = 0
-From there it just checks if the direction is greater than or less than 130 and then sets our current position
-equal to 130 and subtracts it by one which makes our else if statement true running that block of code.
-In total the function sweeps back and forth from 30 degrees to 130 degrees.
-*/
-
-void servoSweep(){
-
-  robot_servo.write(currentPos);
-
-  currentPos = currentPos + direction;
-
-  if (currentPos >= 130){
-    currentPos = 130;
-    direction = -1;
-  }
-  else if (currentPos <= 30){
-    currentPos = 30;
-    direction = 1;
-  }
+void moveForward() {
+  leftWheel.step(1);
+  rightWheel.step(-1);
 }
 
-void irReceiverDecode(){
-  
+void turnLeft() {
+  leftWheel.step(-1);
+  rightWheel.step(-1);
+}
+
+void turnRight() {
+  leftWheel.step(1);
+  rightWheel.step(1);
 }
